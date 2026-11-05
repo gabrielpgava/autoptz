@@ -174,6 +174,12 @@ if [[ ! -x "${PY}" ]]; then
     python3.12 -m venv "${VENV}"
 fi
 
+PY_ARCH="$("${PY}" -c 'import platform; print(platform.machine())')"
+if [[ "${PY_ARCH}" != "${ARCH}" ]]; then
+    echo "!! Python architecture ${PY_ARCH} does not match host ${ARCH}; recreate ${VENV} natively." >&2
+    exit 1
+fi
+
 # ── 2. dependencies ─────────────────────────────────────────────────────────
 if [[ "${SKIP_INSTALL:-0}" != "1" ]]; then
     echo "==> Installing dependencies"

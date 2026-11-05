@@ -106,7 +106,9 @@ insightface>=0.7.3
 
 # ── utilities ─────────────────────────────────────────────────────────────────
 imutils==0.5.4
-scipy==1.15.3
+# 1.15.3 ARM64 extensions fail Mach-O validation on recent macOS (dyld).
+scipy==1.16.3; platform_system == "Darwin" and platform_machine == "arm64"
+scipy==1.15.3; platform_system != "Darwin" or platform_machine != "arm64"
 watchdog==6.0.0
 # psutil: live system/process CPU + memory metrics for the status bar and the
 # Services panel. Optional — diagnostics.system_metrics() degrades to

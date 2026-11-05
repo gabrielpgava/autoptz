@@ -5880,7 +5880,7 @@ class CameraWorker:
             name="ReID",
             configured=f"{mode} · {'on' if feature_on else 'off'}",
             enabled=bool(feature_on and wants_reid),
-            active=bool(self._reid is not None and getattr(self._reid, "available", False)),
+            active=state == "active",
             state=state,
             detail=detail,
         )

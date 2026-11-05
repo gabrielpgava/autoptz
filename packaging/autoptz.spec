@@ -47,6 +47,7 @@ from PyInstaller.utils.hooks import (
     collect_data_files,
     collect_dynamic_libs,
     collect_submodules,
+    copy_metadata,
 )
 
 # ── paths ──────────────────────────────────────────────────────────────────────
@@ -116,6 +117,11 @@ for mod in ("onnxruntime", "cv2"):
     except Exception:
         pass
 
+# torchvision's hook misses stable-ABI extensions; preserve their private dylibs too.
+binaries += collect_dynamic_libs(
+    "torchvision", search_patterns=["*.so", "*.so.*", "*.pyd", "*.dll", "*.dylib"]
+)
+
 # Optional: add an external NDI runtime if present beside the spec
 # (NDI_RUNTIME env or packaging/ndi/). cyndilib itself is collected below when
 # installed in the build venv.
@@ -148,6 +154,10 @@ for opt in (
 # api.github.com in the frozen app — without it the TLS handshake fails and the
 # update check silently no-ops (the Intel-macOS "can't check for updates" bug).
 datas += collect_data_files("certifi")
+try:
+    datas += copy_metadata("boxmot")
+except Exception:
+    pass  # Optional in torch-free builds; the preflight also reports module version.
 
 # Heavy optional deps: include their submodules ONLY if installed in the build
 # env (keeps a UI-only build from failing the analysis).
