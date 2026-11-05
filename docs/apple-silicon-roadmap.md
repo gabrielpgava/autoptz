@@ -45,10 +45,17 @@ safe, stable pan/tilt movement over artificially high detection FPS.
       configured-provider reporting; ANE placement remains unverified.
 - [ ] Run the full tracking benchmark with ground-truth identities and preserve
       its results; model-only latency is not an end-to-end tracking score.
-- [ ] Resolve the cached YOLO11n smoke failure on procedural silhouettes with a
-      justified detection fixture; do not retune production thresholds just for it.
+- [x] Replace the cached YOLO11n silhouette smoke with an annotated person in the
+      existing BSD-licensed OpenCV clip and a blank-frame negative control; keep
+      procedural animation tests separate, without retuning production thresholds.
+- [x] Validate frozen ARM64 file playback and orderly SIGTERM shutdown after
+      stopping the engine before native teardown; use a single pinned OpenCV owner.
 
 ### P1: selected-person tracking
+- [x] Exercise real target/track/stop/clear menu actions through the client and
+      worker back to telemetry, including letterboxed preview hit testing.
+- [x] Preserve selection/control order during optional process-worker startup;
+      discard stopped-worker commands and never replay deferred physical PTZ moves.
 - [ ] Separate low-confidence detections for the tracker's association stage
       without exposing weak boxes as confirmed operator targets.
 - [ ] Replace stale detection replay on skipped frames with timestamped prediction
@@ -69,6 +76,8 @@ safe, stable pan/tilt movement over artificially high detection FPS.
       observations when decoding/inference stalls.
 
 ### P3: physical PTZ calibration and release
+- [ ] Harden timed-out worker shutdown/resource ownership with blocked-I/O tests;
+      normal file-playback shutdown does not validate this failure path.
 - [ ] Compare legacy PD+OneEuro control vs bounded jerk/deceleration profiles.
 - [ ] Preserve emergency stop and stop-on-loss while improving normal stops.
 - [ ] Model pan/tilt acceleration and zoom-dependent speed for actual camera models.

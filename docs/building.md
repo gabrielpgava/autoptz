@@ -41,6 +41,22 @@ Before production, run a real ReID/NDI/PTZ soak test. Bundle size and startup ti
 may increase substantially due to PyTorch. See the
 [local M3 Pro validation](review/2026-11-04-pr2-macos-arm64-validation.md).
 
+### Existing build environments: one OpenCV package
+
+Use only `opencv-python==4.11.0.86`, now shared by the base, BoxMOT and InsightFace
+dependencies. Installing `opencv-contrib-python` alongside it overwrites the same
+`cv2` files; `pip check` does not detect that collision. No contrib-only API is
+required by AutoPTZ. Prefer a fresh project venv. To repair an existing **project
+venv**, remove overlapping wheels together, then reinstall the pinned owner:
+
+```bash
+python -m pip uninstall -y opencv-python opencv-contrib-python opencv-python-headless opencv-contrib-python-headless
+python -m pip install --no-deps opencv-python==4.11.0.86
+python -m pip check
+```
+
+Do not run these commands against a system Python or unrelated environment.
+
 ## Installers
 
 AutoPTZ ships as a PyInstaller bundle per OS, packaged into a `.dmg` (macOS),

@@ -1,6 +1,6 @@
 # PR #2 — local macOS ARM64 validation
 
-Date: 2026-11-04. Scope: `gabrielpgava/autoptz`,
+Initial validation: 2026-11-04; corrective follow-up: 2026-11-05. Scope: `gabrielpgava/autoptz`,
 `fix/macos-arm64-tracker-packaging`, [PR #2](https://github.com/gabrielpgava/autoptz/pull/2).
 All execution is local; no main changes, upstream writes, cloud CI, merge or release.
 
@@ -190,11 +190,11 @@ operator/hardware acceptance; do not infer them from the model smoke tests.
   one skip, no crashes/timeouts. Second run: 2,220 cases, one orchestration
   fixture failure, one skip, no crashes/timeouts. A subsequent run completed in
   112.44 seconds with 2,219 passes and one skip, but the skip concealed the stale
-  API call above. **Final full-suite result: 119 files, 2,220 cases in 117.50 seconds;
+  API call above. **Pre-follow-up result: 119 files, 2,220 cases in 117.50 seconds;
   2,219 passed, one failed, zero skips/errors/crashes/timeouts.** Only
   `tests/test_synthetic_people.py::test_real_detector_finds_a_silhouette` failed.
   Execution used one process per file for native-library isolation, without
-  automatic retries. This is a failing suite, not a green result. Reproduce with
+  automatic retries. This was a failing suite, not a green result. Reproduce with
   `AUTOPTZ_MODEL_PATH="$PWD/autoptz/models/yolo11n.onnx" .venv/bin/python -m pytest tests/test_synthetic_people.py -q`.
 - First ARM64 bundle: built in 179.42 seconds, maximum RSS 2,352,201,728 bytes
   (~2.19 GiB), approximately 1.3 GiB on disk. `file` confirmed Mach-O `arm64`.
@@ -214,16 +214,134 @@ operator/hardware acceptance; do not infer them from the model smoke tests.
   only YOLO11n is bundled, and real OSNet weights remain external in writable cache.
   The full DMG/signing/notarization pipeline is not being exercised.
 
+## Follow-up corrections
+
+The detector failure was isolated with a real positive control: the same cached
+YOLO11n detected people in the existing `autoptz/assets/mark_people_1080p.mp4`
+(OpenCV vtest-derived, BSD-3-Clause; see `NOTICE.md`). Frame 0 contains a manually
+annotated left-hand person at `(625,400,715,590)` in the 1920×1080 frame. The test
+requires a person box with IoU ≥0.5 against that annotation, plus no detections
+on a separate blank frame. Procedural animation assertions remain unchanged.
+No detector weights, preprocessing, production confidence thresholds or model
+defaults were changed. The eight tests in `test_synthetic_people.py` now pass.
+The clip SHA-256 is
+`65ebe8c49f504686da9469a5dfe1323f311d9a382e70cd63b86cb53b2e3b206b`.
+
+Real model initialization now occurs once in a module-scoped fixture, not during
+test collection. No weights are downloaded. Only an absent cached model is skipped;
+an invalid explicit path or corrupt model fails instead of being silently skipped.
+Both failure paths were checked in separate local pytest runs (two expected setup
+errors and zero skips for each deliberately invalid configuration).
+
+A separate startup bug was reproduced in the optional `AUTOPTZ_MODEL_SERVER=1`
+process-worker path: target, identity-target and tracking-enable commands arriving
+before `start()` were discarded because the command queue did not exist. The fix
+buffers only those three controls, flushes them atomically in FIFO order, and
+discards pending commands on stop. Physical nudge/home/menu/preset commands are
+never buffered for delayed replay. Regressions cover ordered startup, concurrent
+flush, stop/restart, failed-spawn cleanup/retry, stop during startup and exclusion
+of physical commands both before and during startup or across a queue replacement.
+The ordered-startup, startup physical-command and failed-spawn tests failed before
+their runtime fixes and passed afterwards. Failed spawn retains pending controls
+but closes the failed queues; a retry delivers controls once in the original order.
+
+This does **not** explain the previous idle NDI trials: those used
+`AUTOPTZ_MODEL_SERVER=0`, and no selection commands were observed. New offscreen Qt
+tests trigger the real `Set Target` / `Set Target and Track`, `Stop Tracking` and
+`Clear` QActions over a letterboxed 1920×1080 preview. They route commands through
+the real client, supervisor and camera worker and assert the correct camera/track
+ID and returned locked/paused/idle telemetry. No native model or physical PTZ is
+started by these tests; they do not establish real crossing accuracy.
+
+**Intermediate automated result: 119 files, 2,227 passed in 116.36 seconds; zero failures,
+errors, skips, crashes or timeouts**, using the same isolated per-file execution
+without automatic retries. Ruff, formatting (249 files), typed-core mypy (13 files)
+and the focused worker/menu regressions also passed. This predates the final
+startup/shutdown regressions below. The prior silhouette failure
+is resolved with a justified fixture, not suppressed or converted into a skip.
+
+The follow-up ARM64 bundle was rebuilt in 123.23 seconds, maximum RSS
+1,824,030,720 bytes (~1.70 GiB). Its executable is Mach-O `arm64`, and local
+`codesign --verify --deep --strict` passes. Signing remains ad-hoc, not Developer ID
+or notarization. No new model weights were added.
+
+### Native GUI shutdown and dependency collision
+
+The first frozen file-playback smoke rendered the bundled licensed clip with
+person boxes and BoT-SORT, but **aborted on SIGTERM (exit -6)**. Its crash report
+showed native macOS termination while capture was still active; OpenCV reported
+`Can't fetch data from terminated TLS container` and shared memory leaked.
+Compilation/preflight success did not validate GUI shutdown.
+
+Exit requests now queue `QCoreApplication.exit(0)` instead of re-entering native
+`QApplication.quit()` from a close event or signal handler. Engine/store/frame
+cleanup runs once on `aboutToQuit`, before the native loop returns, with a
+`finally` fallback for a returned or raising loop. The signal hard-exit backstop
+was removed: a forced process exit must not turn incomplete cleanup into success.
+Tests cover queued signal delivery, repeated quit notification, normal loop return,
+exceptional return and cleanup ordering. Window/Mark/restart callers use the same
+exit request.
+
+The environment also contained overlapping OpenCV wheels: contrib 4.11.0.86 and
+standard 4.14.0.94, with `cv2` actually loading 4.14.0. This collision passed
+`pip check`. Base requirements now share the standard `opencv-python==4.11.0.86`
+owner already required by BoxMOT, InsightFace and Ultralytics. Both old owners
+were removed together in the project venv and the single pinned wheel installed.
+Native `cv2` reports 4.11.0, SIFT/ECC are present, and `pip check` passes.
+This fixes dependency ownership; it does not establish that wheel overlap alone
+caused the native shutdown abort. Earlier performance tables retain their original
+environment/results rather than being represented as new measurements.
+
+### Final follow-up verification
+
+- **119 files, 2,240 passed in 114.61 seconds; zero failures, errors, skips,
+  crashes or timeouts.** Tests ran in isolated per-file processes without retries.
+  Ruff, formatting (249 files), typed-core mypy (13 files), `pip check` and
+  `bash -n packaging/build_macos.sh` pass.
+- Final ARM64 bundle: **120.93 seconds**, maximum build RSS **1,613,578,240 bytes**
+  (~1.50 GiB). Mach-O is native `arm64`; `codesign --verify --deep --strict` passes
+  with an ad-hoc signature only. The bundled native CV library contains the
+  OpenCV **4.11.0** build identifier, confirming that the former 4.14 binary was
+  not retained from the overlapping environment.
+- Source and frozen `--selftest` pass again. Frozen real-weight preflight from
+  outside the checkout passes on both MPS (`mps:0`) and CPU (`cpu`): BoT-SORT,
+  finite normalized `(1,512)` embedding, no fallback/errors, ANE still unverified.
+  These functional reruns are not new comparative latency benchmarks.
+- The rebuilt **actual `.app` GUI** ran for 40 seconds from an unrelated scratch
+  directory with no venv/Python path in its environment. A fresh SQLite profile
+  used only digital PTZ and the bundled licensed clip/model; user profiles were
+  untouched. Its own window showed person boxes, track IDs and Healthy/30 FPS.
+  Capture reported 25.7 FPS during startup, then 30.0 FPS for three samples.
+  SIGTERM completed in **0.337 seconds**, exit code **0**, no forced kill,
+  traceback, CoreML execution error, TLS abort or SHM-leak warning. Maximum child
+  RSS reported by the controller was **749,912,064 bytes** (~715 MiB).
+  Screenshots, SQLite, logs and harness remain outside the repository.
+
+This smoke validates normal bundled-file playback and shutdown, not real NDI HX2
+decode, operator-selected crossings, or cancellation of stuck native I/O. Static
+review identified pre-existing worker join-timeout paths that can discard handles
+or report a stopped engine before every child has ended. They were not exercised
+by the clean file exit and are not claimed fixed; the roadmap records the separate
+shutdown/resource-ownership work. No physical PTZ movement was sent.
+
+At follow-up time NDI discovery found zero sources, and the owner confirmed
+**“Sem câmera agora”**. Real HX2 reception in the frozen GUI, selected-person
+crossings, camera disconnect/reconnect and the 30-minute real-camera soak cannot
+be accepted in this session. Prior positive operator reports remain unverified.
+
 ## Merge readiness
 
-**Not ready for production merge:** the cached-detector silhouette smoke fails,
-and real operator-selected crossing/reacquisition acceptance was not established.
-Source and frozen real-weight inference pass; the complete automated suite does
-not pass, with the single remaining failure documented above.
+**The reproduced automated and native-GUI blockers are fixed; real-camera
+production acceptance remains pending.** The full local automated suite now
+passes, including the detector and operator-command regressions; frozen file
+playback and normal shutdown pass too. This does not establish real
+operator-selected crossing/reacquisition performance or stuck-I/O safety.
+The ARM64 build is suitable for controlled digital-only validation, not a claim
+that live-production tracking acceptance criteria have all been met.
 Native Windows/Linux/Intel Mac execution, ANE placement profiling and physical
 PTZ/stop-on-loss/calibration/30-minute soak validation remain outside this evidence.
-The build also emitted an unresolved `libswiftCoreMedia.dylib` warning; live
-ingest was exercised in source, not inside the frozen GUI, so frozen NDI HX decode
-still needs separate acceptance. No push is performed:
+The build still emits an unresolved `libswiftCoreMedia.dylib` warning; live NDI
+ingest was exercised in source, while the frozen GUI exercised file playback, so
+frozen NDI HX decode still needs separate acceptance. No push is performed:
 updating the open PR would trigger existing cloud workflows and needs explicit
 owner authorization under the local-only policy.
