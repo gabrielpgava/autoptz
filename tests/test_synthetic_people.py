@@ -1,12 +1,15 @@
-"""Synthetic person silhouettes: visible, moving, detector-friendly."""
+"""Procedural animation contracts and a real detector smoke on licensed footage."""
 
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
 
+from autoptz.engine.pipeline.detect import BBox, PersonDetector
 from autoptz.engine.pipeline.ingest import SyntheticAdapter
 
 
@@ -93,36 +96,37 @@ def test_motion_is_lively_not_constant_velocity() -> None:
     assert max_right >= w - 4, "a person should glide off the right edge (lively walk-off)"
 
 
-def _real_detector():
-    """Return a PersonDetector backed by a cached real model, or None."""
-    from autoptz.engine.pipeline.detect import PersonDetector
-
-    env = os.environ.get("AUTOPTZ_MODEL_PATH")
-    if env and os.path.isfile(env):
-        return PersonDetector(model_path=env, conf_threshold=0.25)
-    try:
+@pytest.fixture(scope="module")
+def real_detector():
+    """Skip only absent weights; a broken configured model must fail the test."""
+    path = os.environ.get("AUTOPTZ_MODEL_PATH")
+    if path:
+        assert Path(path).is_file(), f"Configured detector model does not exist: {path}"
+    else:
         from autoptz.engine.runtime.models import default_manager
 
-        p = default_manager().ensure_detector(tier="auto", allow_download=False)  # cached only
-    except Exception:
-        return None
-    if not p or not os.path.isfile(str(p)):
-        return None
-    return PersonDetector(model_path=str(p), conf_threshold=0.25)
+        path = default_manager().ensure_detector(tier="auto", allow_download=False)
+        if path is None:
+            pytest.skip("no cached real detector model")
+    return PersonDetector(model_path=path, conf_threshold=0.25)
 
 
-@pytest.mark.skipif(_real_detector() is None, reason="no cached real detector model")
-def test_real_detector_finds_a_silhouette() -> None:
-    det = _real_detector()
-    assert det is not None
-    a = SyntheticAdapter("cam-det", address="anim", width=1280, height=720, target_fps=30.0)
-    a._open()
-    got = 0
-    for _ in range(8):  # detect_interval=1 → every frame
-        f = a._read_frame()
-        if f is None:
-            continue
-        if det.detect(f):
-            got += 1
-    a._close()
-    assert got >= 1, "real detector saw no synthetic person across 8 frames"
+def test_real_detector_finds_annotated_person(real_detector) -> None:
+    # Frame 0 of the existing OpenCV vtest-derived clip (BSD-3-Clause; see NOTICE.md).
+    clip = Path(__file__).resolve().parents[1] / "autoptz/assets/mark_people_1080p.mp4"
+    cap = cv2.VideoCapture(str(clip))
+    try:
+        ok, frame = cap.read()
+    finally:
+        cap.release()
+    assert ok, f"Cannot read detector fixture: {clip}"
+    assert frame.shape == (1080, 1920, 3)
+    # Manually annotated person on the left; do not accept an unrelated box.
+    expected = BBox(625, 400, 715, 590)
+    assert any(
+        d.class_id == 0 and d.bbox.iou(expected) >= 0.5 for d in real_detector.detect(frame)
+    ), "real detector missed the annotated person"
+
+
+def test_real_detector_rejects_blank_frame(real_detector) -> None:
+    assert real_detector.detect(np.zeros((720, 1280, 3), dtype=np.uint8)) == []
