@@ -289,7 +289,9 @@ class ExperimentalFeaturesDialog(QDialog):
         """
         import sys
 
-        from PySide6.QtCore import QCoreApplication, QProcess
+        from PySide6.QtCore import QProcess
+
+        from autoptz.ui.app import _request_app_exit
 
         self.accept()
         if getattr(sys, "frozen", False):
@@ -300,7 +302,7 @@ class ExperimentalFeaturesDialog(QDialog):
             QProcess.startDetached(program, args)
         except Exception:  # noqa: BLE001 — relaunch is best-effort; still quit so the
             log.warning("relaunch spawn failed; quitting anyway", exc_info=True)
-        QTimer.singleShot(0, QCoreApplication.quit)
+        _request_app_exit()
 
     def _restore_defaults(self) -> None:
         for flag in EXPERIMENTAL_FLAGS:

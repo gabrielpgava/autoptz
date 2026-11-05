@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from autoptz.ui import theme as T
+from autoptz.ui.app import _request_app_exit
 from autoptz.ui.widgets.camera_info_panel import CameraInfoPanel
 from autoptz.ui.widgets.camera_wall import CameraWall
 from autoptz.ui.widgets.common import on_theme_changed
@@ -951,9 +952,7 @@ class MainWindow(QMainWindow):
             # Either a deliberate Quit, OR this main window was itself closed during
             # the swap — there is no live window to return to, so quit rather than
             # re-show a dead one (routing bug (h)).
-            from PySide6.QtWidgets import QApplication
-
-            QApplication.quit()
+            _request_app_exit()
             return
         self.show()
         self.raise_()
@@ -1067,7 +1066,6 @@ class MainWindow(QMainWindow):
 
     def _on_update_download_finished(self, result: Any) -> None:
         from PySide6.QtCore import QTimer
-        from PySide6.QtWidgets import QApplication
 
         from autoptz.update.installer import launch_update
 
@@ -1089,7 +1087,7 @@ class MainWindow(QMainWindow):
             return
         self.statusBar().showMessage("Update started. AutoPTZ will close now.", 5000)
         QTimer.singleShot(700, self._close_update_progress)
-        QTimer.singleShot(900, QApplication.quit)
+        QTimer.singleShot(900, _request_app_exit)
 
     def _on_update_download_failed(self, message: str) -> None:
         from PySide6.QtWidgets import QMessageBox
@@ -1495,9 +1493,7 @@ class MainWindow(QMainWindow):
         # closes.  A genuine user close of the visible main window must therefore
         # terminate the app explicitly, or app.exec() hangs with no visible window.
         if self._close_should_quit_app(event):
-            from PySide6.QtWidgets import QApplication
-
-            QApplication.quit()
+            _request_app_exit()
 
     def _close_should_quit_app(self, event: QCloseEvent) -> bool:
         """Whether closing this window should terminate the app (Mark overrides).

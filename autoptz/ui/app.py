@@ -73,37 +73,19 @@ def _queue_macos_camera_access_result(bridge: object, granted: bool) -> None:
     bridge.resolved.emit(bool(granted))  # type: ignore[attr-defined]
 
 
-def _install_signal_shutdown(app: object, hard_exit_delay: float | None = 6.0) -> None:
-    """Route SIGINT/SIGTERM through a clean Qt quit, with a hard-exit backstop.
+def _request_app_exit() -> None:
+    """Leave Qt's loop without re-entering AppKit termination during closeEvent."""
+    from PySide6.QtCore import QCoreApplication, QTimer
 
-    Qt's event loop blocks in native code, so a signal would otherwise terminate the
-    process WITHOUT running the orderly shutdown after ``app.exec()`` — orphaning
-    model-server camera child processes (spawned under ``AUTOPTZ_MODEL_SERVER``),
-    which keep holding RAM + the accelerator. Asking the
-    app to quit lets ``app.exec()`` return so ``client.stopEngine()`` →
-    ``supervisor.stop()`` terminates the children cleanly. The always-on ~30 Hz pump
-    timer keeps the loop returning to Python so the handler fires within a frame.
+    QTimer.singleShot(0, lambda: QCoreApplication.exit(0))
 
-    Backstop: if the clean quit doesn't complete within ``hard_exit_delay`` seconds (a
-    wedged teardown, or a C library that replaced our handler so app.quit never ran),
-    force-exit so a signal ALWAYS stops the app — the spawned children reap themselves
-    via their own parent-death watchdog. Pass ``hard_exit_delay=None`` to disable the
-    backstop (tests). Best-effort: ``signal.signal`` only works on the main thread.
-    """
+
+def _install_signal_shutdown() -> None:
+    """Queue orderly cleanup on SIGINT/SIGTERM instead of native termination."""
     import signal  # noqa: PLC0415
-    import threading  # noqa: PLC0415
-    import time  # noqa: PLC0415
-
-    def _hard_exit() -> None:
-        time.sleep(hard_exit_delay or 0)
-        os._exit(0)
 
     def _handler(_signum: int, _frame: object) -> None:
-        quit_fn = getattr(app, "quit", None)
-        if callable(quit_fn):
-            quit_fn()
-        if hard_exit_delay is not None:
-            threading.Thread(target=_hard_exit, name="signal-hard-exit", daemon=True).start()
+        _request_app_exit()
 
     for _sig in (signal.SIGINT, signal.SIGTERM):
         try:
@@ -292,7 +274,7 @@ def run(argv: list[str] | None = None) -> int:
 
     # In-process Mark swap (Help → Run AutoPTZ Mark…): hiding MainWindow or closing
     # MarkWindow must NOT quit the app.  Only an explicit quit (the visible
-    # MainWindow closed, or Mark's Quit choice) calls app.quit().  This single line
+    # MainWindow closed, or Mark's Quit choice) requests an event-loop exit. This
     # is the linchpin of the suspend/resume lifecycle.
     has_qapplication_window_api = hasattr(app, "setQuitOnLastWindowClosed")
     if has_qapplication_window_api:
@@ -396,10 +378,10 @@ def run(argv: list[str] | None = None) -> int:
     pump_timer.start()
 
     # Reap spawned child processes on signal termination: route SIGINT/SIGTERM through
-    # a clean Qt quit so the post-exec teardown (stopEngine → supervisor.stop) runs
+    # a queued event-loop exit so teardown (stopEngine → supervisor.stop) runs
     # instead of orphaning the model-server / per-camera workers. The 30 Hz pump above
     # keeps the loop returning to Python so the handler fires promptly.
-    _install_signal_shutdown(app)
+    _install_signal_shutdown()
 
     # ── theme + window ─────────────────────────────────────────────────────────
     theme = ThemeController(app, client)
@@ -495,33 +477,43 @@ def run(argv: list[str] | None = None) -> int:
         QTimer.singleShot(50, _present_window)
         QTimer.singleShot(750, _auto_start_when_engine_ready)
 
-    if has_qapplication_window_api:
-        exit_code = app.exec()
-    else:
-        # Offscreen tests can run with a QCoreApplication already installed.
-        # Route through QApplication.exec so their QApplication-level stub still
-        # prevents entering a real event loop.
-        exit_code = QApplication.exec(app)
+    shutdown_done = False
 
-    # Persist the auto-start intent for the next launch.
+    def _shutdown() -> None:
+        nonlocal shutdown_done
+        if shutdown_done:
+            return
+        shutdown_done = True
+        try:
+            store.set_setting("engine_autostart", _engine_autostart_to_persist(window, client))
+        except Exception:  # noqa: BLE001
+            log.exception("Error persisting engine_autostart on shutdown")
+        pump_timer.stop()
+        try:
+            client.stopEngine()
+        except Exception:  # noqa: BLE001
+            log.exception("Error stopping engine on shutdown")
+        logging.getLogger().removeHandler(log_handler)
+        try:
+            store.flush()
+        finally:
+            try:
+                store.close()
+            finally:
+                frames.detach_all()
+
+    app.aboutToQuit.connect(_shutdown)
     try:
-        store.set_setting("engine_autostart", _engine_autostart_to_persist(window, client))
-    except Exception:  # noqa: BLE001
-        log.exception("Error persisting engine_autostart on shutdown")
-
-    # Orderly shutdown: stop the pump + engine before touching the store so no
-    # worker thread is still pushing telemetry / draining commands.
-    pump_timer.stop()
-    try:
-        client.stopEngine()
-    except Exception:  # noqa: BLE001
-        log.exception("Error stopping engine on shutdown")
-
-    logging.getLogger().removeHandler(log_handler)
-
-    store.flush()
-    store.close()
-    frames.detach_all()
+        if has_qapplication_window_api:
+            exit_code = app.exec()
+        else:
+            # Some offscreen tests reuse QCoreApplication with a QApplication stub.
+            exit_code = QApplication.exec(app)
+    finally:
+        try:
+            _shutdown()
+        finally:
+            app.aboutToQuit.disconnect(_shutdown)
     log.info("AutoPTZ UI exited (code %d)", exit_code)
     return exit_code
 
