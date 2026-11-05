@@ -34,12 +34,19 @@ safe, stable pan/tilt movement over artificially high detection FPS.
       existing saved profiles require manual adjustment.
 - [x] Configure the ARM64 build to install BoxMOT/Torch and require a source and
       frozen-bundle runtime preflight before packaging succeeds.
-- [ ] Confirm the preflight on macOS CI and test actual OSNet model loading and
-      reacquisition on a real M-series Mac (the import-only ReID check does not
-      validate downloadable weights).
-- [ ] Record runtime backends, model names and latency in a concise report.
-- [ ] Run the existing `tools/bench/ep_compare.py` and full tracking benchmark
-      on an actual Apple Silicon Mac and preserve the results.
+- [x] Test real OSNet checkpoint loading and normalized embeddings on MPS and CPU
+      on an M3 Pro; offer an opt-in preflight with existing local weights.
+- [x] Verify the frozen real-weight preflight on the same Mac, on MPS and CPU.
+- [ ] Confirm the preflight on macOS CI (not run: local-only validation policy).
+- [ ] Validate selected-person reacquisition through real crossings/occlusions.
+- [x] Record runtime backends, models and measured latency in a
+      [local validation report](review/2026-11-04-pr2-macos-arm64-validation.md).
+- [x] Run `tools/bench/ep_compare.py` on Apple Silicon with P50/P95 and truthful
+      configured-provider reporting; ANE placement remains unverified.
+- [ ] Run the full tracking benchmark with ground-truth identities and preserve
+      its results; model-only latency is not an end-to-end tracking score.
+- [ ] Resolve the cached YOLO11n smoke failure on procedural silhouettes with a
+      justified detection fixture; do not retune production thresholds just for it.
 
 ### P1: selected-person tracking
 - [ ] Separate low-confidence detections for the tracker's association stage

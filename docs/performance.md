@@ -10,10 +10,11 @@ provider (EP)** for your hardware and tunes the session per EP.
 
 - **Full graph optimization** (`ORT_ENABLE_ALL`).
 - **Per-EP acceleration options:**
-  - **CoreML** → `MLProgram` + `MLComputeUnits=ALL`.  On Apple Silicon the
-    Neural Engine / GPU handles most ops in FP16.  On Intel Macs there is no
-    ANE; the realistic path is the CPU (the AMD GPU may handle some ops via
-    Metal, but FP32 is the effective precision — not FP16).
+  - **CoreML** → `MLProgram` + `MLComputeUnits=ALL`. This permits CPU, GPU and,
+    on Apple Silicon, Neural Engine execution; it does **not** establish which
+    device handles any operation. Provider availability, configured precision
+    and speedup are not proof of ANE use. Verify placement with a Core ML /
+    Instruments trace; Intel Macs have no ANE.
   - **TensorRT** → FP16 + a **persistent engine cache** so the multi-minute
     engine build happens once, not every launch, plus a timing cache.
   - **CUDA** → cuDNN heuristic conv-algo search.
@@ -37,7 +38,7 @@ be installed at a time:
 
 | Target | Install | EP order | Effective precision |
 | --- | --- | --- | --- |
-| Apple Silicon | `python tools/install.py` | CoreML → CPU | FP16 (ANE/GPU via MLProgram) |
+| Apple Silicon | `python tools/install.py` | CoreML → CPU | FP16 preference for CoreML; device/operation precision requires profiling |
 | Intel Mac | `python tools/install.py` | CoreML → CPU | FP32 (no ANE; CPU is the realistic path; AMD GPU may handle some ops) |
 | Windows default | `python tools/install.py` | DirectML → CPU | FP32 (FP32 model passed through, no auto-convert) |
 | Windows / Linux + NVIDIA | `python tools/install.py --accelerator nvidia` | TensorRT → CUDA → CPU | FP16 + engine cache |
@@ -88,8 +89,17 @@ python tools/bench/ep_compare.py --runs 50           # auto-resolves the cached 
 python tools/bench/ep_compare.py --model path.onnx --precision fp16
 ```
 
-It prints requested-vs-actual EP, mean/median latency, and FPS. Run it twice on
-NVIDIA to confirm the TensorRT engine cache makes the second launch fast.
+It prints requested-vs-configured EP, mean/P50/P95 latency, and FPS after five
+warmups, using the same seeded input for each provider. The configured provider
+is not proof of operator placement or ANE execution. These are isolated model
+timings, not capture-to-PTZ latency. Run it twice on NVIDIA to confirm the
+TensorRT engine cache makes the second launch fast.
+
+For measured CoreML/CPU detector and MPS/CPU OSNet timings, see the
+[M3 Pro local validation](review/2026-11-04-pr2-macos-arm64-validation.md).
+In its single-person OSNet crop test, CPU was faster than MPS; device availability
+alone does not select the lowest-latency backend. The existing
+`AUTOPTZ_REID_DEVICE=cpu` override remains available without changing defaults.
 
 `tools/bench/track_clip.py` benchmarks the full detect + track pipeline (and
 ID-stability metrics) on a recorded clip.

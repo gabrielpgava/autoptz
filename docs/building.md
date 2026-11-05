@@ -14,12 +14,34 @@ For a local ARM64 debugging build without BoxMOT, set
 skip** the tracker preflight when tracking is required.
 
 The preflight checks Torch and BoxMOT imports, the working BoT-SORT instance,
-and the expected ReID API. It **does not download or run OSNet model weights** and
-cannot prove use of the Apple Neural Engine. Before using a DMG in production,
-run a real ReID/NDI/PTZ soak test on Apple Silicon. Bundle size and startup
-time may increase substantially due to PyTorch.
+and the expected ReID API. By default it **does not download or run OSNet weights**.
+To additionally test a trusted, existing OSNet checkpoint with the same backend
+used by camera workers, run both commands (also from a directory outside the repo):
 
- installers
+```bash
+WEIGHTS="$HOME/Library/Application Support/AutoPTZ/models/reid/osnet_x0_25_msmt17.pt"
+python -m autoptz --check-tracking --reid-weights "$WEIGHTS"
+dist/AutoPTZ.app/Contents/MacOS/AutoPTZ --check-tracking --reid-weights "$WEIGHTS"
+```
+
+The opt-in test requires a finite, normalized 1×512 embedding and reports the
+requested device, actual PyTorch parameter device, CPU fallback reason, and
+forward latency. It does not download a missing file. Neither preflight proves
+Neural Engine use or correct target identity through crossings. Only load trusted
+checkpoints: BoxMOT's `.pt` loader permits pickle deserialization.
+
+With the existing ReID feature enabled in stable mode, default weights now resolve
+under the writable AutoPTZ model cache (`models/reid/`), independent of the working
+directory or frozen bundle. A successful constructor alone no longer marks ReID
+ready: a real warmup must succeed, otherwise CPU is tried and failure is reported.
+These fixes retain the existing feature/mode gates; no saved profiles are migrated.
+The macOS build also rejects a Python/host architecture mismatch before installation.
+
+Before production, run a real ReID/NDI/PTZ soak test. Bundle size and startup time
+may increase substantially due to PyTorch. See the
+[local M3 Pro validation](review/2026-11-04-pr2-macos-arm64-validation.md).
+
+## Installers
 
 AutoPTZ ships as a PyInstaller bundle per OS, packaged into a `.dmg` (macOS),
 an Inno Setup `.exe` installer (Windows), and an `AppImage` (Linux). The
