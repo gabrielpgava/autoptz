@@ -17,7 +17,7 @@ Design
 
 - Exposes ``ep`` (active ORT Execution Provider name) for UI/telemetry.
 
-Dependencies: onnxruntime (always), numpy, opencv-contrib-python.
+Dependencies: onnxruntime (always), numpy, opencv-python.
 Optional: onnx (only needed for the test-model helper).
 """
 

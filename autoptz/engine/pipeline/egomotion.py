@@ -27,7 +27,7 @@ How
   it self-calibrates to the camera's FOV/slew without hard-coded optics.  Used
   when flow is unreliable (low-texture scenes, too few background features).
 
-Dependencies: numpy, opencv-contrib-python (both already required).
+Dependencies: numpy, opencv-python (both already required).
 """
 
 from __future__ import annotations

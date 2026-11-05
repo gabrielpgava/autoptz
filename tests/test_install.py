@@ -12,6 +12,16 @@ def _step_args(system: SystemInfo, **kwargs: object) -> list[tuple[str, ...]]:
     return [step.args for step in plan_install(system, **kwargs).steps]
 
 
+def test_base_has_one_opencv_owner_compatible_with_tracking_and_identity():
+    base = Path(__file__).resolve().parents[1] / "requirements" / "base.txt"
+    owners = [
+        Requirement(line).name
+        for line in base.read_text().splitlines()
+        if line.startswith("opencv-")
+    ]
+    assert owners == ["opencv-python"]
+
+
 @pytest.mark.parametrize(
     ("system", "machine", "version"),
     [
