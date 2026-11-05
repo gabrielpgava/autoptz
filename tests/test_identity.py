@@ -589,11 +589,12 @@ class _FakeReIDBackend:
 
 
 class TestBodyReID:
-    def test_absent_backend_is_graceful(self):
+    def test_absent_backend_is_graceful(self, monkeypatch):
         from autoptz.engine.pipeline.reid import BodyReID
 
+        monkeypatch.setattr(BodyReID, "_init_on_device", lambda *_: False)
         r = BodyReID(weights=Path("does-not-exist.pt"))
-        # boxmot present but weights/network missing → disabled, no raise
+        # Dependency/weights failure is simulated: unit tests must not download.
         assert r.embed([(0, 0, 10, 10)], np.zeros((20, 20, 3), np.uint8)).size == 0
 
     def test_recover_picks_best_match_with_hysteresis(self):
@@ -988,9 +989,10 @@ class TestWorkerAutoHarvest:
         # the single target is now locked to the repeatedly confirmed Alice track
         assert w._target_track_id == 9
 
-    def test_disabled_recognizer_is_noop(self):
+    def test_disabled_recognizer_is_noop(self, monkeypatch):
         service, _ = _make_service()
-        rec = FaceRecognizer()  # insightface absent → unavailable
+        monkeypatch.setattr(FaceRecognizer, "_try_init", lambda _: None)
+        rec = FaceRecognizer()
         harvested = []
         w = self._worker(service, rec, harvested)
         track = _StubTrack(1, (0, 0, 100, 200))

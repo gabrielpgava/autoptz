@@ -103,7 +103,7 @@ def _real_detector():
     try:
         from autoptz.engine.runtime.models import default_manager
 
-        p = default_manager().ensure_detector(tier="auto", download=False)  # cached only
+        p = default_manager().ensure_detector(tier="auto", allow_download=False)  # cached only
     except Exception:
         return None
     if not p or not os.path.isfile(str(p)):
