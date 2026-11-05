@@ -459,6 +459,8 @@ class ProcessWorkerHandle:
 
         self._proc: Any | None = None
         self._cmd_q: Any | None = None
+        self._command_lock = threading.Lock()
+        self._pending_commands: list[tuple[str, tuple, dict]] = []
         self._telemetry_q: Any | None = None
         self._identity_q: Any | None = None
         self._drain_thread: threading.Thread | None = None
@@ -493,49 +495,69 @@ class ProcessWorkerHandle:
     # ── lifecycle ───────────────────────────────────────────────────────────────
 
     def start(self) -> None:
-        if self._started:
-            return
-        spec = WorkerSpec(
-            camera_id=self.camera_id,
-            config=self.config,
-            db_path=self._db_path,
-            detector_tier=self._detector_tier,
-            unified_pose=self._unified_pose,
-            features=dict(self._features),
-            defer_inference=self._defer_inference,
-        )
-        ctx = mp.get_context("spawn")
-        self._cmd_q = ctx.Queue()
-        self._telemetry_q = ctx.Queue()
-        self._identity_q = ctx.Queue()
-        self._proc = ctx.Process(
-            target=run_camera_process,
-            args=(
-                spec,
-                self._cmd_q,
-                self._telemetry_q,
-                self._identity_q,
-                self._infer_req_q,
-                self._infer_resp_q,
-                self._infer_down_ev,
-                self._infer_failed_ev,
-            ),
-            name=f"camproc-{self.camera_id[:8]}",
-            daemon=True,
-        )
-        # Ensure the child's stderr is line-unbuffered so a crash log isn't lost
-        # in the pipe buffer when it exits abnormally (opt-in mode only). Spawn
-        # inherits the env at fork time.
-        os.environ.setdefault("PYTHONUNBUFFERED", "1")
-        self._proc.start()
-        self._started = True
-        self._drain_stop.clear()
-        self._drain_thread = threading.Thread(
-            target=self._drain_events,
-            name=f"camproc-drain-{self.camera_id[:8]}",
-            daemon=True,
-        )
-        self._drain_thread.start()
+        with self._command_lock:
+            if self._started:
+                return
+            self._drain_stop.clear()
+            spec = WorkerSpec(
+                camera_id=self.camera_id,
+                config=self.config,
+                db_path=self._db_path,
+                detector_tier=self._detector_tier,
+                unified_pose=self._unified_pose,
+                features=dict(self._features),
+                defer_inference=self._defer_inference,
+            )
+            ctx = mp.get_context("spawn")
+            try:
+                self._cmd_q = ctx.Queue()
+                self._telemetry_q = ctx.Queue()
+                self._identity_q = ctx.Queue()
+                self._proc = ctx.Process(
+                    target=run_camera_process,
+                    args=(
+                        spec,
+                        self._cmd_q,
+                        self._telemetry_q,
+                        self._identity_q,
+                        self._infer_req_q,
+                        self._infer_resp_q,
+                        self._infer_down_ev,
+                        self._infer_failed_ev,
+                    ),
+                    name=f"camproc-{self.camera_id[:8]}",
+                    daemon=True,
+                )
+                # Spawn inherits the env; keep child crash diagnostics unbuffered.
+                os.environ.setdefault("PYTHONUNBUFFERED", "1")
+                self._proc.start()
+            except Exception:
+                for q in (self._cmd_q, self._telemetry_q, self._identity_q):
+                    if q is not None:
+                        try:
+                            q.cancel_join_thread()
+                            q.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+                if self._proc is not None:
+                    try:
+                        self._proc.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                self._cmd_q = self._telemetry_q = self._identity_q = None
+                self._proc = None
+                raise
+            if not self._drain_stop.is_set():
+                for command in self._pending_commands:
+                    self._cmd_q.put(command)
+            self._pending_commands.clear()
+            self._started = True
+            self._drain_thread = threading.Thread(
+                target=self._drain_events,
+                name=f"camproc-drain-{self.camera_id[:8]}",
+                daemon=True,
+            )
+            self._drain_thread.start()
 
     def is_alive(self) -> bool:
         return bool(self._proc is not None and self._proc.is_alive())
@@ -546,6 +568,8 @@ class ProcessWorkerHandle:
 
     def stop(self, timeout: float = 5.0) -> None:
         self._drain_stop.set()
+        with self._command_lock:
+            self._pending_commands.clear()
         if self._cmd_q is not None:
             try:
                 self._cmd_q.put((_STOP, (), {}))
@@ -599,13 +623,30 @@ class ProcessWorkerHandle:
     # ── command proxying (every method the supervisor calls on a worker) ────────
 
     def _send(self, name: str, args: tuple = (), kwargs: dict | None = None) -> None:
-        q = self._cmd_q
-        if q is None:
+        physical = name in (
+            "ptz_nudge",
+            "ptz_home",
+            "ptz_menu",
+            "save_ptz_preset",
+            "recall_ptz_preset",
+        )
+        queue_at_request = self._cmd_q
+        if physical and not self._started:
             return
-        try:
-            q.put((name, tuple(args), dict(kwargs or {})))
-        except Exception:  # noqa: BLE001 — child gone / queue closed
-            log.debug("camera process %s: command %s dropped", self.camera_id, name)
+        command = (name, tuple(args), dict(kwargs or {}))
+        with self._command_lock:
+            if self._drain_stop.is_set() or (physical and queue_at_request is not self._cmd_q):
+                return
+            q = self._cmd_q
+            if q is None:
+                # Preserve target/Stop/Clear order, never replay delayed PTZ movements.
+                if name in ("set_target", "set_target_identity", "enable_tracking"):
+                    self._pending_commands.append(command)
+                return
+            try:
+                q.put(command)
+            except Exception:  # noqa: BLE001 — child gone / queue closed
+                log.debug("camera process %s: command %s dropped", self.camera_id, name)
 
     def enable_tracking(self, enabled: bool) -> None:
         self._send("enable_tracking", (bool(enabled),))

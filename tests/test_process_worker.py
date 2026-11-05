@@ -11,13 +11,19 @@ from __future__ import annotations
 
 import multiprocessing as mp
 import pickle
+import queue
+import threading
 import uuid
+from types import SimpleNamespace
+
+import pytest
 
 from autoptz.config.models import CameraConfig, SourceConfig
 from autoptz.engine.process_worker import (
     _STOP,
     ProcessWorkerHandle,
     WorkerSpec,
+    _drain_commands,
     model_server_workers_enabled,
 )
 
@@ -28,6 +34,23 @@ def _config(camera_id: str) -> CameraConfig:
         name="ProcCam",
         source=SourceConfig(type="usb", address="usb://0"),
     )
+
+
+@pytest.fixture
+def unstarted_handle(monkeypatch):
+    """Exercise start/IPC ordering without spawning a child or loading models."""
+    cid = "proc-" + uuid.uuid4().hex[:8]
+    handle = ProcessWorkerHandle(cid, _config(cid), on_telemetry=lambda _: None, db_path="")
+    context = SimpleNamespace(
+        Queue=queue.Queue,
+        Process=lambda **_: SimpleNamespace(
+            start=lambda: None, join=lambda **_: None, is_alive=lambda: False
+        ),
+    )
+    monkeypatch.setattr(mp, "get_context", lambda _: context)
+    monkeypatch.setattr(handle, "_drain_events", lambda: None)
+    yield handle
+    handle.stop(timeout=0.01)
 
 
 def _cleanup_shm(name: str) -> None:
@@ -247,6 +270,248 @@ class TestHandleProxy:
         # Buffered (no queue yet), applied via the spec at start().
         assert h._features == {"detection": False, "pose": False}
         assert h._cmd_q is None
+
+    def test_pre_start_selection_reaches_child_in_order(self, unstarted_handle) -> None:
+        h = unstarted_handle
+        calls = []
+        worker = SimpleNamespace(
+            set_target=lambda value: calls.append(("target", value)),
+            set_target_identity=lambda value: calls.append(("identity", value)),
+            enable_tracking=lambda value: calls.append(("tracking", value)),
+        )
+        h.set_target(7)
+        h.enable_tracking(True)
+        h.set_target_identity("person-1")
+        h.enable_tracking(False)
+        h.set_target(None)
+        h.set_target_identity(None)
+        h.start()
+        h._cmd_q.put((_STOP, (), {}))
+        _drain_commands(worker, h._cmd_q)
+        assert calls == [
+            ("target", 7),
+            ("tracking", True),
+            ("identity", "person-1"),
+            ("tracking", False),
+            ("target", None),
+            ("identity", None),
+        ]
+
+    def test_pre_start_does_not_replay_ptz_commands(self, unstarted_handle) -> None:
+        h = unstarted_handle
+        h.ptz_nudge(0.5, -0.2, 0.1)
+        h.ptz_home()
+        h.ptz_menu()
+        h.save_ptz_preset(1)
+        h.recall_ptz_preset(1)
+        h.start()
+        assert h._cmd_q.empty()
+
+    def test_startup_flush_precedes_concurrent_selection(self, unstarted_handle) -> None:
+        h = unstarted_handle
+        flushing, release = threading.Event(), threading.Event()
+
+        class StartupQueue(queue.Queue):
+            def put(self, command):
+                if command == ("set_target", (7,), {}):
+                    flushing.set()
+                    assert release.wait(5.0)
+                super().put(command)
+
+        mp.get_context("spawn").Queue = StartupQueue
+        h.set_target(7)
+        h.enable_tracking(True)
+        starting = threading.Thread(target=h.start, daemon=True)
+        selecting = threading.Thread(target=h.set_target, args=(99,), daemon=True)
+        starting.start()
+        try:
+            assert flushing.wait(5.0)
+            selecting.start()
+        finally:
+            release.set()
+            starting.join(timeout=5.0)
+            if selecting.ident is not None:
+                selecting.join(timeout=5.0)
+        assert not starting.is_alive() and not selecting.is_alive()
+        assert [h._cmd_q.get_nowait() for _ in range(3)] == [
+            ("set_target", (7,), {}),
+            ("enable_tracking", (True,), {}),
+            ("set_target", (99,), {}),
+        ]
+
+    def test_stop_discards_pending_selection_before_restart(self, unstarted_handle) -> None:
+        h = unstarted_handle
+        h.set_target(7)
+        h.enable_tracking(True)
+        h.stop()
+        h.set_target(99)
+        h.enable_tracking(True)
+        h.start()
+        assert h._cmd_q.empty()
+        h.set_target(21)
+        assert h._cmd_q.get_nowait() == ("set_target", (21,), {})
+
+    @pytest.mark.parametrize(
+        ("method", "args"),
+        [
+            ("ptz_nudge", (0.5, -0.2, 0.1)),
+            ("ptz_home", ()),
+            ("ptz_menu", ()),
+            ("save_ptz_preset", (1,)),
+            ("recall_ptz_preset", (1,)),
+        ],
+    )
+    def test_ptz_during_queue_creation_is_dropped(self, unstarted_handle, method, args) -> None:
+        h = unstarted_handle
+        creating, release, sent = threading.Event(), threading.Event(), threading.Event()
+
+        def make_queue():
+            if not creating.is_set():
+                creating.set()
+                assert release.wait(5.0)
+            return queue.Queue()
+
+        mp.get_context("spawn").Queue = make_queue
+
+        def send():
+            getattr(h, method)(*args)
+            sent.set()
+
+        starting = threading.Thread(target=h.start, daemon=True)
+        sending = threading.Thread(target=send, daemon=True)
+        starting.start()
+        try:
+            assert creating.wait(5.0)
+            sending.start()
+            assert sent.wait(2.0)
+        finally:
+            release.set()
+            starting.join(timeout=5.0)
+            if sending.ident is not None:
+                sending.join(timeout=5.0)
+        assert not starting.is_alive() and not sending.is_alive() and h._started
+        assert h._cmd_q.empty()
+
+    def test_failed_spawn_preserves_controls_for_one_retry(self, unstarted_handle) -> None:
+        h = unstarted_handle
+        queues, attempts = [], []
+
+        class ManagedQueue(queue.Queue):
+            cancelled = closed = False
+
+            def cancel_join_thread(self):
+                self.cancelled = True
+
+            def close(self):
+                self.closed = True
+
+        def make_queue():
+            q = ManagedQueue()
+            queues.append(q)
+            return q
+
+        def start():
+            attempts.append(True)
+            if len(attempts) == 1:
+                raise RuntimeError("spawn failed")
+
+        context = mp.get_context("spawn")
+        context.Queue = make_queue
+        context.Process = lambda **_: SimpleNamespace(
+            start=start, join=lambda **_: None, is_alive=lambda: False, close=lambda: None
+        )
+        h.set_target(7)
+        h.enable_tracking(True)
+        h.enable_tracking(False)
+        h.set_target(None)
+        h.set_target_identity(None)
+        with pytest.raises(RuntimeError, match="spawn failed"):
+            h.start()
+        assert h._started is False and h._proc is None
+        assert h._cmd_q is None and h._telemetry_q is None and h._identity_q is None
+        assert len(queues) == 3 and all(q.cancelled and q.closed for q in queues)
+        h.start()
+        assert [h._cmd_q.get_nowait() for _ in range(5)] == [
+            ("set_target", (7,), {}),
+            ("enable_tracking", (True,), {}),
+            ("enable_tracking", (False,), {}),
+            ("set_target", (None,), {}),
+            ("set_target_identity", (None,), {}),
+        ]
+        assert h._cmd_q.empty() and len(attempts) == 2
+
+    def test_started_worker_restart_does_not_replay_old_controls(self, unstarted_handle) -> None:
+        h = unstarted_handle
+        h.start()
+        old_queue = h._cmd_q
+        h.set_target(7)
+        h.enable_tracking(True)
+        h.stop()
+        h.set_target(99)
+        h.enable_tracking(True)
+        h.start()
+        assert h._cmd_q is not old_queue and h._cmd_q.empty()
+        h.set_target(21)
+        assert h._cmd_q.get_nowait() == ("set_target", (21,), {})
+
+    def test_stop_during_start_discards_pending_controls(self, unstarted_handle) -> None:
+        h = unstarted_handle
+        creating, release = threading.Event(), threading.Event()
+        queues = []
+
+        def make_queue():
+            if not creating.is_set():
+                creating.set()
+                assert release.wait(5.0)
+            q = queue.Queue()
+            queues.append(q)
+            return q
+
+        mp.get_context("spawn").Queue = make_queue
+        h.set_target(7)
+        h.enable_tracking(True)
+        starting = threading.Thread(target=h.start, daemon=True)
+        stopping = threading.Thread(target=h.stop, daemon=True)
+        starting.start()
+        try:
+            assert creating.wait(5.0)
+            stopping.start()
+            assert h._drain_stop.wait(5.0)
+        finally:
+            release.set()
+            starting.join(timeout=5.0)
+            if stopping.ident is not None:
+                stopping.join(timeout=5.0)
+        assert not starting.is_alive() and not stopping.is_alive()
+        assert queues[0].get_nowait() == (_STOP, (), {}) and queues[0].empty()
+        assert h._started is False and h._pending_commands == []
+
+    def test_delayed_ptz_cannot_cross_a_queue_replacement(self, unstarted_handle) -> None:
+        h = unstarted_handle
+        h.start()
+        waiting = threading.Event()
+        lock = threading.Lock()
+
+        class ObservedLock:
+            def __enter__(self):
+                waiting.set()
+                lock.acquire()
+
+            def __exit__(self, *_):
+                lock.release()
+
+        h._command_lock = ObservedLock()
+        old_queue = h._cmd_q
+        sending = threading.Thread(target=h.ptz_nudge, args=(0.5, 0.0, 0.0), daemon=True)
+        lock.acquire()
+        try:
+            sending.start()
+            assert waiting.wait(5.0)
+            h._cmd_q = queue.Queue()
+        finally:
+            lock.release()
+            sending.join(timeout=5.0)
+        assert not sending.is_alive() and old_queue.empty() and h._cmd_q.empty()
 
     def test_post_start_methods_enqueue_commands(self) -> None:
         h = self._handle()
