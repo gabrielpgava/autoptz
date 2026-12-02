@@ -204,21 +204,22 @@ class FakeTracker:
         return out
 
 
-def _install_fake_detect_stack(monkeypatch):
-    """Patch _build_detect_stack to return a fake detector+tracker stack.
+@pytest.fixture(autouse=True)
+def no_native_model_builds(monkeypatch):
+    """Lifecycle tests must not download or initialize optional native models."""
+    from autoptz.engine import camera_worker as cw
 
-    Returns the FakeDetector so a test can assert detect() was called.  Also
-    stubs the per-worker FACE build to None so the test never compiles the real
-    (heavy, CoreML) insightface stack on the inference thread — production uses
-    the shared inference pool for face, so this fallback build only happens in
-    tests and would otherwise starve the inference loop within tight deadlines.
-    """
+    monkeypatch.setattr(cw, "_build_detect_stack", lambda config: None)
+    monkeypatch.setattr(cw, "_build_face_stack", lambda *a, **k: None)
+
+
+def _install_fake_detect_stack(monkeypatch):
+    """Override the disabled detector with a deterministic detector+tracker fake."""
     from autoptz.engine import camera_worker as cw
 
     det = FakeDetector()
     stack = cw._DetectStack(detector=det, tracker=FakeTracker(), ep=det.ep)
     monkeypatch.setattr(cw, "_build_detect_stack", lambda config: stack)
-    monkeypatch.setattr(cw, "_build_face_stack", lambda *a, **k: None)
     return det
 
 
@@ -293,7 +294,7 @@ class TestCameraWorker:
             msg = received[0]
         assert msg.camera_id == cid
         # live-preview-only path: no model → empty tracks, still valid telemetry
-        assert isinstance(msg.tracks, list)
+        assert msg.tracks == []
 
     def test_fps_becomes_positive(self, qapp, wait_until) -> None:
         from autoptz.engine.camera_worker import CameraWorker

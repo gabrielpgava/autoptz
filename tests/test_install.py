@@ -1,12 +1,49 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
+from packaging.requirements import Requirement
 from tools.install import SystemInfo, _auto_accelerator, _resolve_accelerator, plan_install
 
 
 def _step_args(system: SystemInfo, **kwargs: object) -> list[tuple[str, ...]]:
     return [step.args for step in plan_install(system, **kwargs).steps]
+
+
+def test_base_has_one_opencv_owner_compatible_with_tracking_and_identity():
+    base = Path(__file__).resolve().parents[1] / "requirements" / "base.txt"
+    owners = [
+        Requirement(line).name
+        for line in base.read_text().splitlines()
+        if line.startswith("opencv-")
+    ]
+    assert owners == ["opencv-python"]
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "version"),
+    [
+        ("Darwin", "arm64", "1.16.3"),
+        ("Darwin", "x86_64", "1.15.3"),
+        ("Linux", "x86_64", "1.15.3"),
+        ("Linux", "aarch64", "1.15.3"),
+        ("Windows", "AMD64", "1.15.3"),
+    ],
+)
+def test_scipy_pin_is_scoped_to_macos_arm64(system, machine, version):
+    base = Path(__file__).resolve().parents[1] / "requirements" / "base.txt"
+    requirements = [
+        Requirement(line) for line in base.read_text().splitlines() if line.startswith("scipy==")
+    ]
+    selected = [
+        req
+        for req in requirements
+        if req.marker.evaluate({"platform_system": system, "platform_machine": machine})
+    ]
+    assert len(selected) == 1
+    assert str(selected[0].specifier) == f"=={version}"
 
 
 # ---------------------------------------------------------------------------

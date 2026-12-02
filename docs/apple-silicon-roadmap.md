@@ -32,13 +32,30 @@ safe, stable pan/tilt movement over artificially high detection FPS.
 - [x] Safe IoU fallback if BoxMOT fails to initialize; report the **real** tracker.
 - [x] Adjust the default small-person cutoff for wide shots (2% frame height);
       existing saved profiles require manual adjustment.
-- [ ] Verify whether the release DMG bundles and can initialize BoxMOT + OSNet;
-      the default macOS build currently uses the lean install profile.
-- [ ] Record runtime backends, model names and latency in a concise report.
-- [ ] Run the existing `tools/bench/ep_compare.py` and full tracking benchmark
-      on an actual Apple Silicon Mac and preserve the results.
+- [x] Configure the ARM64 build to install BoxMOT/Torch and require a source and
+      frozen-bundle runtime preflight before packaging succeeds.
+- [x] Test real OSNet checkpoint loading and normalized embeddings on MPS and CPU
+      on an M3 Pro; offer an opt-in preflight with existing local weights.
+- [x] Verify the frozen real-weight preflight on the same Mac, on MPS and CPU.
+- [ ] Confirm the preflight on macOS CI (not run: local-only validation policy).
+- [ ] Validate selected-person reacquisition through real crossings/occlusions.
+- [x] Record runtime backends, models and measured latency in a
+      [local validation report](review/2026-11-04-pr2-macos-arm64-validation.md).
+- [x] Run `tools/bench/ep_compare.py` on Apple Silicon with P50/P95 and truthful
+      configured-provider reporting; ANE placement remains unverified.
+- [ ] Run the full tracking benchmark with ground-truth identities and preserve
+      its results; model-only latency is not an end-to-end tracking score.
+- [x] Replace the cached YOLO11n silhouette smoke with an annotated person in the
+      existing BSD-licensed OpenCV clip and a blank-frame negative control; keep
+      procedural animation tests separate, without retuning production thresholds.
+- [x] Validate frozen ARM64 file playback and orderly SIGTERM shutdown after
+      stopping the engine before native teardown; use a single pinned OpenCV owner.
 
 ### P1: selected-person tracking
+- [x] Exercise real target/track/stop/clear menu actions through the client and
+      worker back to telemetry, including letterboxed preview hit testing.
+- [x] Preserve selection/control order during optional process-worker startup;
+      discard stopped-worker commands and never replay deferred physical PTZ moves.
 - [ ] Separate low-confidence detections for the tracker's association stage
       without exposing weak boxes as confirmed operator targets.
 - [ ] Replace stale detection replay on skipped frames with timestamped prediction
@@ -59,6 +76,8 @@ safe, stable pan/tilt movement over artificially high detection FPS.
       observations when decoding/inference stalls.
 
 ### P3: physical PTZ calibration and release
+- [ ] Harden timed-out worker shutdown/resource ownership with blocked-I/O tests;
+      normal file-playback shutdown does not validate this failure path.
 - [ ] Compare legacy PD+OneEuro control vs bounded jerk/deceleration profiles.
 - [ ] Preserve emergency stop and stop-on-loss while improving normal stops.
 - [ ] Model pan/tilt acceleration and zoom-dependent speed for actual camera models.

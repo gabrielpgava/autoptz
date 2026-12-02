@@ -20,13 +20,12 @@ from __future__ import annotations
 
 import argparse
 import os
-import statistics
-import time
 from pathlib import Path
 
 import numpy as np
 import onnxruntime as ort
 
+from autoptz.engine.runtime.bench import time_session
 from autoptz.engine.runtime.inference import EP, make_session
 
 
@@ -49,33 +48,23 @@ def _bench_ep(model: str, ep: EP, runs: int, precision: str) -> dict[str, object
     os.environ["AUTOPTZ_PRECISION"] = precision
     try:
         session = make_session(model)
+        configured = session.get_providers()[0]
+        inp = session.get_inputs()[0]
+        shape = [
+            d if isinstance(d, int) and d > 0 else 1 if i == 0 else 640
+            for i, d in enumerate(inp.shape)
+        ]
+        x = np.random.default_rng(0).random(shape).astype(np.float32)
+        stats = time_session(session, {inp.name: x}, warmup=5, runs=runs)
     except Exception as exc:  # noqa: BLE001
-        return {"ep": ep.value, "error": str(exc)[:60]}
-
-    actual = session.get_providers()[0]
-    inp = session.get_inputs()[0]
-    shape = [
-        d if isinstance(d, int) and d > 0 else 1 if i == 0 else 640 for i, d in enumerate(inp.shape)
-    ]
-    x = np.random.rand(*shape).astype(np.float32)
-    out_names = [o.name for o in session.get_outputs()]
-
-    for _ in range(5):  # warmup (also builds the TRT engine on first ever run)
-        session.run(out_names, {inp.name: x})
-
-    times: list[float] = []
-    for _ in range(runs):
-        t = time.perf_counter()
-        session.run(out_names, {inp.name: x})
-        times.append((time.perf_counter() - t) * 1000.0)
-
-    mean = statistics.mean(times)
+        return {"ep": ep.value, "error": f"{type(exc).__name__}: {exc}"}
     return {
-        "ep": actual,
+        "ep": configured,
         "requested": ep.value,
-        "mean_ms": mean,
-        "p50_ms": statistics.median(times),
-        "fps": 1000.0 / mean if mean else 0.0,
+        "mean_ms": stats.mean_ms,
+        "p50_ms": stats.median_ms,
+        "p95_ms": stats.p95_ms,
+        "fps": 1000.0 / stats.mean_ms if stats.mean_ms else 0.0,
     }
 
 
@@ -85,6 +74,8 @@ def main() -> int:
     ap.add_argument("--runs", type=int, default=50, help="timed runs per EP (default 50)")
     ap.add_argument("--precision", default="auto", choices=["auto", "fp32", "fp16", "int8"])
     args = ap.parse_args()
+    if args.runs < 1:
+        ap.error("--runs must be at least 1")
 
     model = _resolve_model(args.model)
     if model is None:
@@ -107,21 +98,26 @@ def main() -> int:
     candidates = [ep for ep in EP if ep.value in avail]
     print(f"model: {Path(model).name}   runs: {args.runs}   precision: {args.precision}")
     print(f"available EPs: {sorted(avail)}\n")
-    print(f"{'requested EP':<26}{'actual EP':<26}{'mean ms':>10}{'p50 ms':>10}{'fps':>9}")
-    print("-" * 81)
+    print("Configured EP is not operator/device placement; Neural Engine use is unverified.\n")
+    print(
+        f"{'requested EP':<26}{'configured EP':<26}{'mean ms':>10}{'p50 ms':>10}{'p95 ms':>10}{'fps':>9}"
+    )
+    print("-" * 91)
 
+    failed = False
     for ep in candidates:
         r = _bench_ep(model, ep, args.runs, args.precision)
         if r is None:
             continue
         if "error" in r:
+            failed = True
             print(f"{ep.value:<26}{'FAILED':<26}{r['error']}")
             continue
         print(
             f"{r['requested']:<26}{r['ep']:<26}"
-            f"{r['mean_ms']:>10.2f}{r['p50_ms']:>10.2f}{r['fps']:>9.1f}"
+            f"{r['mean_ms']:>10.2f}{r['p50_ms']:>10.2f}{r['p95_ms']:>10.2f}{r['fps']:>9.1f}"
         )
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

@@ -149,8 +149,8 @@ class BodyReID:
     """OSNet appearance embeddings + hysteresis recovery matching.
 
     Args:
-        weights:      Path to an OSNet ONNX/PT weight (boxmot auto-resolves a
-                      default name like ``osnet_x0_25_msmt17.pt`` if None).
+        weights:      Path to an OSNet ONNX/PT weight (defaults to the writable
+                      AutoPTZ model cache, never the frozen bundle or CWD).
         device:       Torch/ORT device string.
         threshold_hi: Cosine to *enter* a lock (re-bind a recovered track).
         threshold_lo: Cosine to *maintain* an existing lock.
@@ -175,18 +175,30 @@ class BodyReID:
         self._new_api = False
         self._template: _Template | None = None
         self._locked = False
+        self.weights_path: Path | None = None
+        self.requested_device: str | None = None
+        self.effective_device: str | None = None
+        self.last_error: str | None = None
+        self.fallback_reason: str | None = None
         if _backend is None:
             self._try_init(weights, device)
 
     def _try_init(self, weights: Path | None, device: str | None) -> None:
         global _WARNED_UNAVAILABLE
-        name = weights or Path("osnet_x0_25_msmt17.pt")
+        if weights is None:
+            from autoptz.engine.runtime.models import default_manager
+
+            weights = default_manager().cache_dir / "reid" / "osnet_x0_25_msmt17.pt"
+        name = weights.expanduser().resolve()
+        self.weights_path = name
         device = device or _best_reid_device()
+        self.requested_device = device
         # Try the resolved (GPU) device first; if it can't initialise (an op a
         # given backend doesn't support on mps, etc.) fall back to CPU before
         # finally degrading to motion-only.
         if self._init_on_device(name, device):
             return
+        self.fallback_reason = self.last_error
         if device != "cpu" and self._init_on_device(name, "cpu"):
             log.info("BodyReID: %s device init failed; using CPU", device)
             return
@@ -196,8 +208,8 @@ class BodyReID:
             _WARNED_UNAVAILABLE = True
             log.warning(
                 "boxmot OSNet ReID unavailable; appearance recovery disabled "
-                "(motion-only tracking still works).",
-                exc_info=True,
+                "(motion-only tracking still works): %s",
+                self.last_error,
             )
 
     def _init_on_device(self, name: Path, device: str) -> bool:
@@ -209,26 +221,49 @@ class BodyReID:
         then the legacy one, so both major versions work.
         """
         try:
-            from boxmot.reid import ReID  # noqa: PLC0415
+            import torch  # noqa: PLC0415
 
-            self._backend = ReID(weights=name, device=device, half=False)
-            self._new_api = True
+            try:
+                from boxmot.reid import ReID  # noqa: PLC0415
+
+                self._backend = ReID(weights=name, device=torch.device(device), half=False)
+                self._new_api = True
+            except Exception as new_error:  # noqa: BLE001 — compatible legacy API
+                try:
+                    from boxmot.appearance.reid_auto_backend import ReidAutoBackend
+
+                    self._backend = ReidAutoBackend(weights=name, device=device, half=False).model
+                    self._new_api = False
+                except Exception as legacy_error:  # noqa: BLE001
+                    raise RuntimeError(
+                        f"ReID: {new_error}; legacy: {legacy_error}"
+                    ) from legacy_error
+
+            model_backend = getattr(self._backend, "model", self._backend)
+            model = getattr(model_backend, "model", model_backend)
+            parameters = getattr(model, "parameters", None)
+            self.effective_device = str(next(parameters()).device) if callable(parameters) else None
             self._available = True
-            log.info("BodyReID ready (OSNet %s on %s, boxmot.reid API)", name, device)
-            return True
-        except Exception:  # noqa: BLE001 — fall through to the legacy API
-            pass
-        try:
-            from boxmot.appearance.reid_auto_backend import (  # noqa: PLC0415
-                ReidAutoBackend,
+            frame = np.full((256, 128, 3), 127, dtype=np.uint8)
+            features = self.embed([(0, 0, 128, 256)], frame)
+            if features.shape != (1, 512):
+                raise RuntimeError(
+                    self.last_error or "OSNet warmup did not produce a 1x512 embedding"
+                )
+            if name.suffix == ".pt" and not name.is_file():
+                raise FileNotFoundError(f"OSNet weights missing after initialization: {name}")
+            self.last_error = None
+            log.info(
+                "BodyReID ready (OSNet %s; requested=%s, parameter device=%s)",
+                name,
+                device,
+                self.effective_device or "unverified",
             )
-
-            self._backend = ReidAutoBackend(weights=name, device=device, half=False).model
-            self._new_api = False
-            self._available = True
-            log.info("BodyReID ready (OSNet %s on %s, legacy API)", name, device)
             return True
-        except Exception:  # noqa: BLE001 — missing dep/weights/network must not raise
+        except Exception as exc:  # noqa: BLE001 — missing dep/weights/network must not raise
+            self.last_error = f"{device}: {type(exc).__name__}: {exc}"
+            self._available = False
+            self.effective_device = None
             return False
 
     @property
@@ -260,8 +295,18 @@ class BodyReID:
             else:
                 feats = self._backend.get_features(xyxys, frame)
             feats = np.atleast_2d(np.asarray(feats, dtype=np.float32))
+            if (
+                feats.ndim != 2
+                or len(feats) != len(boxes_xyxy)
+                or feats.shape[1] == 0
+                or not np.isfinite(feats).all()
+                or np.any(np.linalg.norm(feats, axis=1) < 1e-12)
+            ):
+                raise ValueError("ReID returned invalid embeddings")
             return np.stack([_normalize(row) for row in feats])
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            self.last_error = f"{type(exc).__name__}: {exc}"
+            self._available = False
             log.debug("BodyReID.embed failed", exc_info=True)
             return np.empty((0, 0), dtype=np.float32)
 

@@ -1,4 +1,63 @@
-# Building installers
+# Building
+
+## Advanced tracking in Apple Silicon builds
+
+The macOS ARM64 `packaging/build_macos.sh` now installs the optional BoxMOT /
+PyTorch tracking stack by default. It runs `python -m autoptz --check-tracking`
+against both the build environment and the PyInstaller-frozen `.app` executable.
+The build fails rather than shipping an ARM64 DMG that silently uses a lightweight
+IoU tracker. The Intel macOS build remains lean unless enabled explicitly.
+
+For a local ARM64 debugging build without BoxMOT, set
+`AUTOPTZ_MACOS_TRACKING=0`. To require BoxMOT for an Intel test build, set
+`AUTOPTZ_MACOS_TRACKING=1`. `SKIP_INSTALL=1` skips installation **but does not
+skip** the tracker preflight when tracking is required.
+
+The preflight checks Torch and BoxMOT imports, the working BoT-SORT instance,
+and the expected ReID API. By default it **does not download or run OSNet weights**.
+To additionally test a trusted, existing OSNet checkpoint with the same backend
+used by camera workers, run both commands (also from a directory outside the repo):
+
+```bash
+WEIGHTS="$HOME/Library/Application Support/AutoPTZ/models/reid/osnet_x0_25_msmt17.pt"
+python -m autoptz --check-tracking --reid-weights "$WEIGHTS"
+dist/AutoPTZ.app/Contents/MacOS/AutoPTZ --check-tracking --reid-weights "$WEIGHTS"
+```
+
+The opt-in test requires a finite, normalized 1×512 embedding and reports the
+requested device, actual PyTorch parameter device, CPU fallback reason, and
+forward latency. It does not download a missing file. Neither preflight proves
+Neural Engine use or correct target identity through crossings. Only load trusted
+checkpoints: BoxMOT's `.pt` loader permits pickle deserialization.
+
+With the existing ReID feature enabled in stable mode, default weights now resolve
+under the writable AutoPTZ model cache (`models/reid/`), independent of the working
+directory or frozen bundle. A successful constructor alone no longer marks ReID
+ready: a real warmup must succeed, otherwise CPU is tried and failure is reported.
+These fixes retain the existing feature/mode gates; no saved profiles are migrated.
+The macOS build also rejects a Python/host architecture mismatch before installation.
+
+Before production, run a real ReID/NDI/PTZ soak test. Bundle size and startup time
+may increase substantially due to PyTorch. See the
+[local M3 Pro validation](review/2026-11-04-pr2-macos-arm64-validation.md).
+
+### Existing build environments: one OpenCV package
+
+Use only `opencv-python==4.11.0.86`, now shared by the base, BoxMOT and InsightFace
+dependencies. Installing `opencv-contrib-python` alongside it overwrites the same
+`cv2` files; `pip check` does not detect that collision. No contrib-only API is
+required by AutoPTZ. Prefer a fresh project venv. To repair an existing **project
+venv**, remove overlapping wheels together, then reinstall the pinned owner:
+
+```bash
+python -m pip uninstall -y opencv-python opencv-contrib-python opencv-python-headless opencv-contrib-python-headless
+python -m pip install --no-deps opencv-python==4.11.0.86
+python -m pip check
+```
+
+Do not run these commands against a system Python or unrelated environment.
+
+## Installers
 
 AutoPTZ ships as a PyInstaller bundle per OS, packaged into a `.dmg` (macOS),
 an Inno Setup `.exe` installer (Windows), and an `AppImage` (Linux). The

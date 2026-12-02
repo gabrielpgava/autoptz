@@ -112,13 +112,12 @@ def test_mark_suspend_does_not_change_intent(qtapp, monkeypatch) -> None:
 def test_quit_from_mark_keeps_intent_on(qtapp, monkeypatch) -> None:
     """The original bug: quitting from inside Mark used to persist OFF forever.
     Mark never touches the auto-start intent now."""
-    from PySide6.QtWidgets import QApplication
 
     import autoptz.ui.widgets.main_window as mw
 
     win = _main(qtapp)
     monkeypatch.setattr(mw, "MarkPreflightDialog", _FakeDlg, raising=False)
-    monkeypatch.setattr(QApplication, "quit", lambda *a: None)
+    monkeypatch.setattr("autoptz.ui.widgets.main_window._request_app_exit", lambda: None)
     win._client._engine_running = True
     win._start_mark()
     win._mark_window.request_quit()
@@ -172,9 +171,10 @@ def test_quit_choice_quits_app(qtapp, monkeypatch) -> None:
     win = _main(qtapp)
     monkeypatch.setattr(mw, "MarkPreflightDialog", _FakeDlg, raising=False)
     quit_called = {"n": 0}
-    from PySide6.QtWidgets import QApplication
 
-    monkeypatch.setattr(QApplication, "quit", lambda *a: quit_called.__setitem__("n", 1))
+    monkeypatch.setattr(
+        "autoptz.ui.widgets.main_window._request_app_exit", lambda: quit_called.__setitem__("n", 1)
+    )
     win._start_mark()
     win._mark_window.request_quit()
     assert quit_called["n"] == 1
@@ -182,7 +182,6 @@ def test_quit_choice_quits_app(qtapp, monkeypatch) -> None:
 
 def test_quit_choice_tears_down_active_mark_run_once(qtapp, monkeypatch) -> None:
     """Quit from Mark while a ramp is active must stop pump/controller/engine once."""
-    from PySide6.QtWidgets import QApplication
 
     import autoptz.ui.widgets.main_window as mw
 
@@ -207,7 +206,9 @@ def test_quit_choice_tears_down_active_mark_run_once(qtapp, monkeypatch) -> None
     win = _main(qtapp)
     monkeypatch.setattr(mw, "MarkPreflightDialog", _FakeDlg, raising=False)
     quit_called = {"n": 0}
-    monkeypatch.setattr(QApplication, "quit", lambda *a: quit_called.__setitem__("n", 1))
+    monkeypatch.setattr(
+        "autoptz.ui.widgets.main_window._request_app_exit", lambda: quit_called.__setitem__("n", 1)
+    )
     win._start_mark()
     mark = win._mark_window
     assert mark is not None
@@ -257,9 +258,8 @@ def test_mark_os_close_does_not_quit_app(qtapp, monkeypatch) -> None:
 
     Guards the interaction with the new MainWindow quit-on-close path: the Mark
     window inherits closeEvent and chains super(), but its OS-close must NOT trip
-    the primary window's QApplication.quit().
+    the primary window's exit request.
     """
-    from PySide6.QtWidgets import QApplication
 
     import autoptz.ui.widgets.main_window as mw
 
@@ -268,7 +268,9 @@ def test_mark_os_close_does_not_quit_app(qtapp, monkeypatch) -> None:
     win._start_mark()
     mark = win._mark_window
     quit_called = {"n": 0}
-    monkeypatch.setattr(QApplication, "quit", lambda *a: quit_called.__setitem__("n", 1))
+    monkeypatch.setattr(
+        "autoptz.ui.widgets.main_window._request_app_exit", lambda: quit_called.__setitem__("n", 1)
+    )
     mark.close()
     assert quit_called["n"] == 0
     assert not win.isHidden()  # resumed via Return
@@ -319,11 +321,12 @@ def test_main_close_quits_app(qtapp, monkeypatch) -> None:
     the visible main window's close must explicitly quit, or app.exec() hangs.
     """
     from PySide6.QtGui import QCloseEvent
-    from PySide6.QtWidgets import QApplication
 
     win = _main(qtapp)
     quit_called = {"n": 0}
-    monkeypatch.setattr(QApplication, "quit", lambda *a: quit_called.__setitem__("n", 1))
+    monkeypatch.setattr(
+        "autoptz.ui.widgets.main_window._request_app_exit", lambda: quit_called.__setitem__("n", 1)
+    )
     assert win._mark_window is None  # not in a Mark swap
     win.closeEvent(QCloseEvent())
     assert quit_called["n"] == 1
@@ -336,7 +339,6 @@ def test_main_close_during_mark_swap_does_not_quit(qtapp, monkeypatch) -> None:
     any stray close while ``_mark_window`` is set does not tear down the process.
     """
     from PySide6.QtGui import QCloseEvent
-    from PySide6.QtWidgets import QApplication
 
     import autoptz.ui.widgets.main_window as mw
 
@@ -345,7 +347,9 @@ def test_main_close_during_mark_swap_does_not_quit(qtapp, monkeypatch) -> None:
     win._start_mark()
     assert win._mark_window is not None  # in a Mark swap
     quit_called = {"n": 0}
-    monkeypatch.setattr(QApplication, "quit", lambda *a: quit_called.__setitem__("n", 1))
+    monkeypatch.setattr(
+        "autoptz.ui.widgets.main_window._request_app_exit", lambda: quit_called.__setitem__("n", 1)
+    )
     win.closeEvent(QCloseEvent())
     assert quit_called["n"] == 0
     win._mark_window.close()
@@ -358,7 +362,6 @@ def test_main_close_during_swap_then_mark_exit_does_not_resume_dead_window(
     to re-show the dead main window — it quits the app instead (nothing to return to).
     """
     from PySide6.QtGui import QCloseEvent
-    from PySide6.QtWidgets import QApplication
 
     import autoptz.ui.widgets.main_window as mw
 
@@ -374,7 +377,9 @@ def test_main_close_during_swap_then_mark_exit_does_not_resume_dead_window(
     shown = {"n": 0}
     quit_called = {"n": 0}
     monkeypatch.setattr(win, "show", lambda: shown.__setitem__("n", shown["n"] + 1))
-    monkeypatch.setattr(QApplication, "quit", lambda *a: quit_called.__setitem__("n", 1))
+    monkeypatch.setattr(
+        "autoptz.ui.widgets.main_window._request_app_exit", lambda: quit_called.__setitem__("n", 1)
+    )
     mark.request_return()
     assert shown["n"] == 0  # the dead window is never re-shown
     assert quit_called["n"] == 1  # quit instead of orphaning

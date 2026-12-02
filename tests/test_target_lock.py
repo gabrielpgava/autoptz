@@ -10,6 +10,7 @@ visually-similar person, then the next unknown track.
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from autoptz.config.models import CameraConfig, SourceConfig, TrackingConfig
 from autoptz.engine.runtime.messages import BBox, TrackInfo
@@ -91,7 +92,7 @@ class TestTargetBoxEvidence:
             is False
         )
         assert (
-            w._target_box_usable_for_ptz(_track(1, BBox(x1=10, y1=10, x2=20, y2=20)), frame)
+            w._target_box_usable_for_ptz(_track(1, BBox(x1=10, y1=10, x2=18, y2=18)), frame)
             is False
         )
         assert (
@@ -104,7 +105,7 @@ class TestTargetBoxEvidence:
         w._target_track_id = 1
         frame = np.zeros((480, 640, 3), dtype=np.uint8)
 
-        tiny = _track(1, BBox(x1=10, y1=10, x2=20, y2=20))
+        tiny = _track(1, BBox(x1=10, y1=10, x2=18, y2=18))
         w._apply_target_lock([tiny], frame=frame, now=1.0)
 
         assert tiny.lost is True
@@ -120,7 +121,7 @@ class TestTargetBoxEvidence:
         first = _track(1, BBox(x1=100, y1=100, x2=220, y2=360))
         w._apply_target_lock([first], frame=frame, now=1.0)
 
-        tiny = _track(1, BBox(x1=500, y1=20, x2=510, y2=30))
+        tiny = _track(1, BBox(x1=500, y1=20, x2=508, y2=28))
         w._apply_target_lock([tiny], frame=frame, now=1.1)
 
         assert tiny.lost is True
@@ -130,6 +131,14 @@ class TestTargetBoxEvidence:
         assert w._target_lock.reason == "bbox_unusable"
         assert w._target_lock.trusted_bbox is not None
         assert w._target_lock.trusted_bbox.x1 == 100
+
+    @pytest.mark.parametrize(("height", "usable"), [(9, False), (10, True)])
+    def test_default_two_percent_cutoff(self, height, usable):
+        w = _worker()
+        assert w.config.tracking.min_detection_size_frac == 0.02
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        target = _track(1, BBox(x1=10, y1=10, x2=20, y2=10 + height))
+        assert w._target_box_usable_for_ptz(target, frame) is usable
 
     def test_single_bbox_teleport_is_held_until_confirmed(self):
         w = _worker()

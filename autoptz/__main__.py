@@ -3,7 +3,8 @@
 Usage::
 
     python -m autoptz              # launch the UI (default)
-    python -m autoptz --selftest   # verify foundations and exit
+    python -m autoptz --selftest       # verify foundations and exit
+    python -m autoptz --check-tracking # verify bundled BoxMOT / ReID imports
     python -m autoptz --help
 """
 
@@ -14,6 +15,7 @@ import logging
 import multiprocessing
 import os
 import sys
+from pathlib import Path
 from typing import Any
 
 from autoptz.benchmark.profiles import PROFILES
@@ -132,6 +134,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="autoptz", description="AutoPTZ v2")
     parser.add_argument("--selftest", action="store_true", help="Run foundation selftest and exit")
     parser.add_argument(
+        "--check-tracking",
+        action="store_true",
+        help="Verify the installed/frozen BoxMOT tracker and ReID API, then exit.",
+    )
+    parser.add_argument(
+        "--reid-weights",
+        type=Path,
+        help="With --check-tracking, also run OSNet using this existing local weights file (no download).",
+    )
+    parser.add_argument(
         "--log-level", default="WARNING", choices=["DEBUG", "INFO", "WARNING", "ERROR"]
     )
     parser.add_argument(
@@ -187,12 +199,19 @@ def main() -> None:
         help="Write the AutoPTZ Mark report as JSON to this path.",
     )
     args = parser.parse_args()
+    if args.reid_weights is not None and not args.check_tracking:
+        parser.error("--reid-weights requires --check-tracking")
 
     install_console_logging(level=getattr(logging, args.log_level))
 
     if args.selftest:
         selftest()
         return
+
+    if args.check_tracking:
+        from autoptz._tracking_selftest import run_tracking_preflight
+
+        raise SystemExit(run_tracking_preflight(reid_weights=args.reid_weights))
 
     if args.bench:
         from autoptz.engine.runtime.bench import run_acceleration_bench
